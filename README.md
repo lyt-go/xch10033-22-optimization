@@ -16,11 +16,36 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/segment_ledger.py  工段确认凭证台账接口
+│   ├── app/segment_ledger/       凭证台账持久层、区间代数与领域服务
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
+```
+
+## 工段确认凭证台账
+
+修复进展与修复方案各自更新施工记录时，并发完成会让方案验收读到不一致的累计。
+分段施工量改为以「工段 + 米数区间」的凭证流办理，独立 SQLite 关系表
+（`SEGMENT_LEDGER_DB`，默认 `backend/runtime/segment-ledger.sqlite3`）承载，
+所有写操作在同一个 `BEGIN IMMEDIATE` 事务内完成校验与写入：
+
+- 完成申请确认后生成明确凭证号（`SEG-CFM-xxxxxx`），回执丢失可按凭证号查回原确认；
+- 同一工段的有效进度按区间**并集**复算，重叠施工段不会算两次；其他方案、其他工段不参与累计；
+- 完结预审只认已确认凭证：未确认申请、未核验重叠冲突一律挡住，未核实区间不能记为已完工；
+- 已确认区间可先领取下一段施工单（`WORK-ORDER-xxxxxx`），领取即占用，同一范围不能重复派给第二个班组；
+  在途冲突未处理清楚时可退回，原确认号随施工单恢复可领取；
+- 全部写接口要求携带 `idempotency_key`，回包重放返回首次结果，20 米不会被重复累加成 40 米；
+- 方案完结必须依据通过预审的凭证，通用动作「方案调整」在无完结标记时被拦截。
+
+测试：
+
+```bash
+cd backend
+.venv/bin/python -I ../scripts/test_segment_ledger.py             # 端到端场景测试
+.venv/bin/python -I ../scripts/test_segment_ledger_concurrent.py  # 多线程并发压力测试
 ```
 
 ## 启动
